@@ -1,0 +1,108 @@
+name: Build APK
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Prepare web files
+        run: |
+          mkdir www
+          cp index.html www/
+
+      - name: Install Capacitor
+        run: |
+          npm init -y
+          npm install @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6
+          npx cap init "Grand Line Brawl 2" com.grandlinebrawl.game2 --web-dir www
+          npx cap add android
+
+      - name: Make icons
+        run: |
+          pip install pillow
+          python3 - <<'PY'
+          from PIL import Image, ImageFilter, ImageDraw
+          import os
+          src = Image.open('icon.png').convert('RGB')
+          W = src.size[0]; c = int(W*0.05)
+          art = src.crop((c, c, W-c, W-c))
+          dens = {'mdpi':(48,108),'hdpi':(72,162),'xhdpi':(96,216),'xxhdpi':(144,324),'xxxhdpi':(192,432)}
+          for d,(leg,fg) in dens.items():
+              p = 'android/app/src/main/res/mipmap-' + d
+              os.makedirs(p, exist_ok=True)
+              sq = art.resize((leg,leg), Image.LANCZOS)
+              sq.save(p + '/ic_launcher.png')
+              m = Image.new('L',(leg,leg),0)
+              ImageDraw.Draw(m).ellipse((0,0,leg-1,leg-1), fill=255)
+              r = sq.convert('RGBA'); r.putalpha(m)
+              r.save(p + '/ic_launcher_round.png')
+              bg = art.resize((fg,fg), Image.LANCZOS).filter(ImageFilter.GaussianBlur(fg*0.04))
+              inner = int(fg*0.62)
+              f = art.resize((inner,inner), Image.LANCZOS)
+              bg.paste(f, ((fg-inner)//2, (fg-inner)//2))
+              bg.save(p + '/ic_launcher_foreground.png')
+          PY
+
+      - name: Landscape and fullscreen
+        run: |
+          sed -i '0,/<activity/s//<activity android:screenOrientation="landscape"/' android/app/src/main/AndroidManifest.xml
+          cat > android/app/src/main/java/com/grandlinebrawl/game2/MainActivity.java <<'JAVA'
+          package com.grandlinebrawl.game2;
+
+          import android.os.Bundle;
+          import android.view.View;
+          import com.getcapacitor.BridgeActivity;
+
+          public class MainActivity extends BridgeActivity {
+              @Override
+              public void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+                  hideBars();
+              }
+
+              @Override
+              public void onWindowFocusChanged(boolean hasFocus) {
+                  super.onWindowFocusChanged(hasFocus);
+                  if (hasFocus) hideBars();
+              }
+
+              private void hideBars() {
+                  getWindow().getDecorView().setSystemUiVisibility(
+                      View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                      | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                      | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                      | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                      | View.SYSTEM_UI_FLAG_FULLSCREEN
+                      | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
+              }
+          }
+          JAVA
+
+      - name: Sync web files
+        run: npx cap sync android
+
+      - name: Build APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Grand-Line-Brawl-2-APK
+          path: android/app/build/outputs/apk/debug/app-debug.apk
